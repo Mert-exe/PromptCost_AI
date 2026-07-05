@@ -1,0 +1,7 @@
+streamlit
+transformers
+tiktoken
+pytest
+PyPDF2
+requests
+pandas
