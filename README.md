@@ -1,6 +1,6 @@
 # PromptCost AI
 
-PromptCost AI, yapay zeka modellerinin maliyetlerini, token kullanımını ve prompt optimizasyonunu takip etmek için geliştirilmiş bir Streamlit tabanlı araçtır. Metin, görsel, PDF ve API tabanlı kullanım senaryolarında maliyet tahmini yapar.
+PromptCost AI, yapay zeka modellerinin prompt, token ve maliyet davranışlarını analiz etmek için geliştirilmiş bir Streamlit tabanlı araçtır. Metin, görsel, PDF ve API senaryolarında maliyet tahmini yaparak kullanıcıların daha bilinçli model seçimleri yapmasını sağlar.
 
 ## Özellikler
 
@@ -12,6 +12,7 @@ PromptCost AI, yapay zeka modellerinin maliyetlerini, token kullanımını ve pr
 - API maliyet tahmini
 - SQLite tabanlı kullanıcı ve analiz geçmişi
 - CSV export ve admin panel
+- Her sekme için adım adım kullanım rehberi
 
 ## Kurulum
 
@@ -21,7 +22,7 @@ PromptCost AI, yapay zeka modellerinin maliyetlerini, token kullanımını ve pr
    python -m venv .venv
    ```
 3. Sanal ortamı etkinleştirin:
-   ```bash
+   ```powershell
    .\.venv\Scripts\Activate.ps1
    ```
 4. Bağımlılıkları kurun:
@@ -58,7 +59,19 @@ PromptCost AI, yapay zeka modellerinin maliyetlerini, token kullanımını ve pr
 - requirements.txt: Bağımlılıklar
 - app.db: SQLite veritabanı (ilk çalıştırmada oluşturulur)
 
-## Geliştirme Notları
+## Testler
 
-- Bu proje demo ve geliştirme ortamı için tasarlanmıştır.
+Projeyi doğrulamak için:
+
+```bash
+pytest -q
+```
+
+## Güvenlik Notları
+
+- Bu proje lokal kullanım ve demo amaçlı tasarlanmıştır.
 - Gerçek üretim ortamı için şifre hashleme, rol tabanlı erişim kontrolü ve güvenli API anahtarı yönetimi eklenmelidir.
+
+## Lisans
+
+Bu proje MIT Lisansı ile lisanslanmıştır. Ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
