@@ -234,6 +234,29 @@ def export_records_to_csv(records: List[Dict]) -> str:
     return df.to_csv(index=False)
 
 
+def get_client_ip() -> str:
+    """Try to determine the client's IP address from environment or query params.
+
+    Note: In many Streamlit deployments the real client IP must be forwarded
+    by a reverse proxy using `X-Forwarded-For` or `X-Real-IP`. If you deploy
+    behind a proxy, configure it to forward the header and this function
+    will pick it up via environment variables or query params.
+    """
+    # Common reverse-proxy header
+    ip = os.environ.get("HTTP_X_FORWARDED_FOR") or os.environ.get("X_REAL_IP") or os.environ.get("REMOTE_ADDR")
+    if ip:
+        # X-Forwarded-For may contain a comma-separated list
+        return ip.split(",")[0].strip()
+    # As a fallback try Streamlit query params (if proxy set them)
+    try:
+        params = st.experimental_get_query_params()
+        if "_client_ip" in params:
+            return params["_client_ip"][0]
+    except Exception:
+        pass
+    return "unknown"
+
+
 def build_provider_request(provider: str, api_key: str, model: str, prompt: str) -> Dict:
     if provider == "openai":
         return {
@@ -271,9 +294,14 @@ def render_dashboard() -> None:
                 if not username.strip() or not password.strip():
                     st.error("Kullanıcı adı ve şifre boş bırakılamaz.")
                 else:
-                    # Prevent brute-force login attempts per username
-                    if check_rate_limit(username.strip(), action="login", window_seconds=60, max_calls=8):
-                        st.error("Çok fazla giriş denemesi. Lütfen bir süre bekleyin.")
+                    client_ip = get_client_ip()
+                    user_key = username.strip()
+                    ip_key = client_ip
+                    # Check both username and IP-based limits. IP-based limits protect
+                    # against distributed username probing where the attacker cycles
+                    # through many usernames but uses the same IP.
+                    if check_rate_limit(user_key, action="login", window_seconds=60, max_calls=8) or check_rate_limit(ip_key, action="login_ip", window_seconds=60, max_calls=20):
+                        st.error("Çok fazla giriş denemesi. Lütfen bir süre bekleyin veya eposta doğrulama/reCAPTCHA gerektirin.")
                     else:
                         user = authenticate_user(username.strip(), password.strip(), db_path=db_path)
                         if user:
@@ -285,9 +313,12 @@ def render_dashboard() -> None:
                 if not username.strip() or not password.strip():
                     st.error("Kullanıcı adı ve şifre boş bırakılamaz.")
                 else:
-                    # Limit registration attempts to prevent abuse
-                    if check_rate_limit(username.strip(), action="register", window_seconds=3600, max_calls=3):
-                        st.error("Çok fazla kayıt denemesi. Lütfen daha sonra deneyin.")
+                    client_ip = get_client_ip()
+                    user_key = username.strip()
+                    ip_key = client_ip
+                    # Apply both username and IP registration limits
+                    if check_rate_limit(user_key, action="register", window_seconds=3600, max_calls=3) or check_rate_limit(ip_key, action="register_ip", window_seconds=3600, max_calls=20):
+                        st.error("Çok fazla kayıt denemesi. Lütfen daha sonra deneyin veya eposta doğrulaması gerektirin.")
                     else:
                         created = create_user(username.strip(), password.strip(), db_path=db_path)
                         if created:
