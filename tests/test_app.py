@@ -59,7 +59,7 @@ def test_compress_prompt_reduces_length():
 
 
 def test_extract_pdf_text_returns_text_from_simple_pdf():
-    from PyPDF2 import PdfWriter
+    from pypdf import PdfWriter
 
     writer = PdfWriter()
     writer.add_blank_page(width=72, height=72)
@@ -112,7 +112,7 @@ def test_build_prompt_templates_returns_default_templates():
 
 
 def test_summarize_rag_from_pdf_returns_excerpt():
-    from PyPDF2 import PdfWriter
+    from pypdf import PdfWriter
 
     writer = PdfWriter()
     page = writer.add_blank_page(width=72, height=72)
