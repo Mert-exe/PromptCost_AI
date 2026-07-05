@@ -2,7 +2,6 @@ import json
 import os
 import re
 import sqlite3
-from functools import lru_cache
 from io import BytesIO
 from typing import Dict, List
 
@@ -11,9 +10,14 @@ import requests
 import streamlit as st
 import tiktoken
 from PIL import Image
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 from transformers import AutoTokenizer, pipeline
 from werkzeug.security import check_password_hash, generate_password_hash
+
+try:
+    import torch
+except ImportError:
+    torch = None
 
 # 1 Milyon Token Başına Maliyet Matrisi (Girdi / Input Cost)
 MODEL_PRICING = {
@@ -167,10 +171,11 @@ def build_rag_simulation(document_text: str, model_name: str, chunk_size: int = 
     }
 
 
-@lru_cache(maxsize=1)
-def get_summarization_pipeline():
+@st.cache_resource
+def get_local_summarization_pipeline():
+    device = 0 if torch is not None and torch.cuda.is_available() else -1
     try:
-        return pipeline("summarization", model="sshleifer/distilbart-cnn-12-6", device=-1)
+        return pipeline("summarization", model="sshleifer/distilbart-cnn-12-6", device=device)
     except Exception:
         return None
 
@@ -181,7 +186,7 @@ def compress_prompt(text: str) -> Dict[str, float]:
         return {"compressed_text": "", "compression_ratio": 0.0, "original_tokens": 0, "compressed_tokens": 0}
 
     cleaned = re.sub(r"\s+", " ", text).strip()
-    summarizer = get_summarization_pipeline()
+    summarizer = get_local_summarization_pipeline()
     if summarizer and len(cleaned.split()) > 20:
         try:
             compressed = summarizer(cleaned, max_length=120, min_length=40, do_sample=False)
@@ -261,7 +266,7 @@ def summarize_rag_from_pdf(pdf_bytes: bytes) -> str:
     if not text:
         return "PDF içeriği çıkarılamadı."
 
-    summarizer = get_summarization_pipeline()
+    summarizer = get_local_summarization_pipeline()
     truncated_text = text if len(text) < 3000 else text[:3000]
     if summarizer and len(truncated_text.split()) > 20:
         try:
@@ -302,6 +307,15 @@ def init_db(db_path: str | None = None) -> str:
         )
         """
     )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS login_attempts (
+            username TEXT PRIMARY KEY,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_attempt INTEGER
+        )
+        """
+    )
     conn.commit()
     conn.close()
     return db_file
@@ -323,16 +337,84 @@ def create_user(username: str, password: str, role: str = "user", db_path: str |
         return None
 
 
+def record_login_attempt(username: str, success: bool, db_path: str | None = None) -> None:
+    db_file = init_db(db_path)
+    conn = sqlite3.connect(db_file)
+    cursor = conn.cursor()
+    if success:
+        cursor.execute("DELETE FROM login_attempts WHERE username=?", (username,))
+    else:
+        cursor.execute("SELECT attempts FROM login_attempts WHERE username=?", (username,))
+        row = cursor.fetchone()
+        if row:
+            attempts = row[0] + 1
+            cursor.execute("UPDATE login_attempts SET attempts=?, last_attempt=strftime('%s','now') WHERE username=?", (attempts, username))
+        else:
+            cursor.execute("INSERT INTO login_attempts (username, attempts, last_attempt) VALUES (?, ?, strftime('%s','now'))", (username, 1))
+    conn.commit()
+    conn.close()
+
+
+def is_account_locked(username: str, db_path: str | None = None, max_attempts: int = 5, lock_window_seconds: int = 900) -> bool:
+    db_file = init_db(db_path)
+    conn = sqlite3.connect(db_file)
+    cursor = conn.cursor()
+    cursor.execute("SELECT attempts, last_attempt FROM login_attempts WHERE username=?", (username,))
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return False
+    attempts, last_attempt = row
+    try:
+        last = int(last_attempt) if last_attempt is not None else 0
+    except Exception:
+        last = 0
+    from time import time
+
+    if attempts >= max_attempts and (time() - last) < lock_window_seconds:
+        return True
+    return False
+
+
+# Simple in-memory rate limiter (per-session/process). For production use Redis or similar.
+RATE_LIMITS: dict = {}
+
+
+def check_rate_limit(user_id: int, action: str = "default", window_seconds: int = 60, max_calls: int = 30) -> bool:
+    key = f"{user_id}:{action}"
+    from time import time
+
+    now = int(time())
+    calls = RATE_LIMITS.get(key, [])
+    # remove expired
+    calls = [t for t in calls if now - t < window_seconds]
+    if len(calls) >= max_calls:
+        RATE_LIMITS[key] = calls
+        return True
+    calls.append(now)
+    RATE_LIMITS[key] = calls
+    return False
+
+
 def authenticate_user(username: str, password: str, db_path: str | None = None) -> Dict | None:
+    # Respect account lock state
+    if is_account_locked(username, db_path=db_path):
+        return None
     db_file = init_db(db_path)
     conn = sqlite3.connect(db_file)
     cursor = conn.cursor()
     cursor.execute("SELECT id, username, role, password FROM users WHERE username=?", (username,))
     row = cursor.fetchone()
-    conn.close()
     if row and check_password_hash(row[3], password):
+        conn.close()
+        # reset failure counter on success
+        record_login_attempt(username, True, db_path=db_path)
         return {"id": row[0], "username": row[1], "role": row[2]}
-    return None
+    else:
+        conn.close()
+        # record failed attempt
+        record_login_attempt(username, False, db_path=db_path)
+        return None
 
 
 def add_analysis_record(user_id: int, analysis_type: str, model: str, tokens: int, cost: float, prompt: str, db_path: str | None = None) -> None:

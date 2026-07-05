@@ -31,6 +31,7 @@ PromptCost AI, yapay zeka modellerinin prompt, token ve maliyet davranışların
    ```
 5. Uygulamayı başlatın:
    ```bash
+   # Proje kök dizininde çalıştırın:
    streamlit run app.py
    ```
 
