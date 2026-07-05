@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+from functools import lru_cache
 from io import BytesIO
 from typing import Dict, List
 
@@ -11,7 +12,8 @@ import streamlit as st
 import tiktoken
 from PIL import Image
 from PyPDF2 import PdfReader
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, pipeline
+from werkzeug.security import check_password_hash, generate_password_hash
 
 # 1 Milyon Token Başına Maliyet Matrisi (Girdi / Input Cost)
 MODEL_PRICING = {
@@ -165,14 +167,34 @@ def build_rag_simulation(document_text: str, model_name: str, chunk_size: int = 
     }
 
 
+@lru_cache(maxsize=1)
+def get_summarization_pipeline():
+    try:
+        return pipeline("summarization", model="sshleifer/distilbart-cnn-12-6", device=-1)
+    except Exception:
+        return None
+
+
 def compress_prompt(text: str) -> Dict[str, float]:
-    """Prompt'u anlamı bozmadan kısaltmaya çalışır."""
+    """Prompt'u anlamını koruyarak daha kısa hale getirmeye çalışır."""
     if not text.strip():
         return {"compressed_text": "", "compression_ratio": 0.0, "original_tokens": 0, "compressed_tokens": 0}
 
     cleaned = re.sub(r"\s+", " ", text).strip()
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
-    compressed = " ".join(sentences[: max(1, len(sentences) // 2)])
+    summarizer = get_summarization_pipeline()
+    if summarizer and len(cleaned.split()) > 20:
+        try:
+            compressed = summarizer(cleaned, max_length=120, min_length=40, do_sample=False)
+            compressed = compressed[0]["summary_text"].strip()
+        except Exception:
+            compressed = None
+    else:
+        compressed = None
+
+    if not compressed:
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+        compressed = " ".join(sentences[: max(1, len(sentences) // 2)])
+
     original_tokens = count_tokens(text, "gpt-3.5-turbo")
     compressed_tokens = count_tokens(compressed, "gpt-3.5-turbo")
     ratio = 1 - (compressed_tokens / original_tokens) if original_tokens else 0.0
@@ -238,6 +260,16 @@ def summarize_rag_from_pdf(pdf_bytes: bytes) -> str:
     text = extract_pdf_text(pdf_bytes)
     if not text:
         return "PDF içeriği çıkarılamadı."
+
+    summarizer = get_summarization_pipeline()
+    truncated_text = text if len(text) < 3000 else text[:3000]
+    if summarizer and len(truncated_text.split()) > 20:
+        try:
+            summary = summarizer(truncated_text, max_length=150, min_length=60, do_sample=False)
+            return summary[0]["summary_text"].strip()
+        except Exception:
+            pass
+
     sentences = re.split(r"(?<=[.!?])\s+", text)
     return " ".join(sentences[:3]).strip()
 
@@ -280,7 +312,8 @@ def create_user(username: str, password: str, role: str = "user", db_path: str |
     conn = sqlite3.connect(db_file)
     cursor = conn.cursor()
     try:
-        cursor.execute("INSERT INTO users (username, password, role) VALUES (?, ?, ?)", (username, password, role))
+        password_hash = generate_password_hash(password)
+        cursor.execute("INSERT INTO users (username, password, role) VALUES (?, ?, ?)", (username, password_hash, role))
         conn.commit()
         user_id = cursor.lastrowid
         conn.close()
@@ -294,10 +327,10 @@ def authenticate_user(username: str, password: str, db_path: str | None = None) 
     db_file = init_db(db_path)
     conn = sqlite3.connect(db_file)
     cursor = conn.cursor()
-    cursor.execute("SELECT id, username, role FROM users WHERE username=? AND password=?", (username, password))
+    cursor.execute("SELECT id, username, role, password FROM users WHERE username=?", (username,))
     row = cursor.fetchone()
     conn.close()
-    if row:
+    if row and check_password_hash(row[3], password):
         return {"id": row[0], "username": row[1], "role": row[2]}
     return None
 
@@ -522,7 +555,9 @@ def render_dashboard() -> None:
         st.info("API maliyeti hesaplaması, bir isteğin girdi ve çıktı token sayısını model fiyatlandırmasına göre değerlendirir. Böylece gerçek bir API çağrısının maliyeti önceden tahmin edilebilir.")
         with st.expander("Nasıl kullanılır?", expanded=False):
             st.markdown("1. API modelini seçin.\n2. Girdi ve çıktı token sayılarını girin.\n3. Maliyet Tahmini Yap butonuna basın.")
+        api_provider = st.selectbox("API sağlayıcısı", ["openai"], key="api_provider")
         api_model = st.selectbox("API modeli", ["gpt-4o", "gpt-3.5-turbo", "claude-3-5-sonnet"], key="api_model")
+        api_key = st.text_input("API anahtarı (sadece gösterim için)", type="password", placeholder="sk-...", key="api_key")
         api_input = st.number_input("Girdi token sayısı", min_value=0, step=100)
         api_output = st.number_input("Çıktı token sayısı", min_value=0, step=100)
         if st.button("Maliyet Tahmini Yap", key="api_cost"):
@@ -530,6 +565,11 @@ def render_dashboard() -> None:
             st.metric("Girdi maliyeti", f"${api_result['input_cost']:.6f}")
             st.metric("Çıktı maliyeti", f"${api_result['output_cost']:.6f}")
             st.metric("Toplam maliyet", f"${api_result['total_cost']:.6f}")
+
+            request_data = build_provider_request(api_provider, api_key or "REPLACE_WITH_KEY", api_model, "Örnek prompt")
+            request_data["headers"]["Authorization"] = "Bearer [REDACTED]"
+            st.subheader("Oluşturulan API isteği")
+            st.code(json.dumps(request_data, indent=2), language="json")
 
             add_analysis_record(
                 st.session_state.user["id"],
