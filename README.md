@@ -1,78 +1,86 @@
 # PromptCost AI
 
-PromptCost AI, yapay zeka modellerinin prompt, token ve maliyet davranışlarını analiz etmek için geliştirilmiş bir Streamlit tabanlı araçtır. Metin, görsel, PDF ve API senaryolarında maliyet tahmini yaparak kullanıcıların daha bilinçli model seçimleri yapmasını sağlar.
+PromptCost AI is a Streamlit tool to analyze prompts, token counts and cost estimates across text, image, PDF and API scenarios. It is intended for local use, prototyping and small-team demos.
 
-## Özellikler
+**Quick Links**
+- UI entrypoint: [app.py](app.py)
+- Auth helpers: [auth.py](auth.py)
+- Pricing/token helpers: [pricing.py](pricing.py)
 
-- Prompt optimizasyonu ve temizleme
-- Model bazlı token ve maliyet hesaplama
-- Görsel yükleme ile görsel maliyet tahmini
-- RAG simülasyonu ve doküman parçaları üzerinden maliyet analizi
-- PDF yükleyerek metin çıkarma ve özetleme
-- API maliyet tahmini
-- SQLite tabanlı kullanıcı ve analiz geçmişi
-- CSV export ve admin panel
-- Her sekme için adım adım kullanım rehberi
+**Highlights**
+- Prompt optimization and compression
+- Model-based token counting and cost estimation
+- Image cost heuristics, RAG simulation and PDF summarization
+- User accounts + history stored in SQLite (local)
+- Tests included (`pytest`) and modular helpers for auth/pricing
 
-## Kurulum
+**Minimum requirements**
+- Python 3.10+ (3.11/3.12/3.13 tested locally)
+- A virtual environment (recommended)
 
-1. Projeyi klonlayın.
-2. Sanal ortam oluşturun:
-   ```bash
-   python -m venv .venv
-   ```
-3. Sanal ortamı etkinleştirin:
-   ```powershell
-   .\.venv\Scripts\Activate.ps1
-   ```
-4. Bağımlılıkları kurun:
-   ```bash
-   pip install -r requirements.txt
-   ```
-5. Uygulamayı başlatın:
-   ```bash
-   # Proje kök dizininde çalıştırın:
-   streamlit run app.py
-   ```
+**Quickstart**
+1. Clone repository.
+2. Create a venv:
+```bash
+python -m venv .venv
+```
+3. Activate (Windows PowerShell):
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+4. Install dependencies:
+```bash
+pip install -r requirements.txt
+```
+5. (Optional) Pre-download the summarization model to avoid first-run downloads:
+```bash
+python - <<'PY'
+from transformers import pipeline
+pipeline('summarization', model='sshleifer/distilbart-cnn-12-6')
+PY
+```
+6. Run the app:
+```bash
+streamlit run app.py
+```
 
-## Kullanım
-
-- Giriş yapın veya kayıt olun.
-- Hedef modeli ve kullanım senaryosunu seçin.
-- İstediğiniz sekmede analiz yapın.
-- Her sekmenin altında bulunan “Nasıl kullanılır?” alanından adım adım rehberlik alın.
-- Dashboard bölümünden geçmiş kayıtları görüntüleyin ve CSV olarak indirin.
-
-### Özelliklere göre kullanım akışı
-
-- Metin Prompt: Prompt yazın, optimize edin ve token/maliyet tahmini alın.
-- Görsel Maliyeti: Görsel yükleyin, detay düzeyini ve maliyeti görün.
-- RAG Simülasyonu: Doküman metni veya PDF yükleyin, retrieval benzetimi yapın ve sorgu başına maliyeti hesaplayın.
-- Prompt Sıkıştırma: Uzun prompt'u küçültün ve token tasarrufu görün.
-- API Maliyeti: Girdi/çıktı token sayısını girin, API maliyetini tahmin edin.
-- Dashboard: Geçmiş analizlerinizi görüntüleyin ve dışa aktarın.
-- Admin: Yalnızca admin kullanıcılar için kullanıcı ve kayıt yönetim paneli.
-
-## Proje Yapısı
-
-- app.py: Ana Streamlit uygulaması
-- tests/test_app.py: Regression ve işlev testleri
-- requirements.txt: Bağımlılıklar
-- app.db: SQLite veritabanı (ilk çalıştırmada oluşturulur)
-
-## Testler
-
-Projeyi doğrulamak için:
-
+**Running tests**
 ```bash
 pytest -q
 ```
 
-## Güvenlik Notları
+**Repository hygiene & pre-push checklist**
+- **.gitignore**: Ensure the repo ignores local artifacts. Recommended entries:
+  - `app.db`
+  - `history.json`
+  - `.venv/`
+  - `__pycache__/`
+  - `.env`
+- **Remove local artifacts from index** (if already added):
+```powershell
+git rm --cached --ignore-unmatch app.db history.json
+git commit -m "Remove local DB and history from index"
+git push
+```
+- **Secrets**: Never commit API keys. Use environment variables and a `.env` file (excluded via `.gitignore`). If secrets were committed, purge them from history with `git filter-repo` or BFG — ask me and I will run the commands for you.
 
-- Bu proje lokal kullanım ve demo amaçlı tasarlanmıştır.
-- Gerçek üretim ortamı için şifre hashleme, rol tabanlı erişim kontrolü ve güvenli API anahtarı yönetimi eklenmelidir.
+**Security & production notes (prioritized)**
+- **Do not publish** until you confirm:
+  - No secrets or local DB files exist in the Git history.
+  - `.gitignore` contains local artifacts.
+- **Authentication**: Passwords are hashed via `werkzeug.security` (good), but production must use a hardened session and secure storage (e.g., JWT or server-side sessions over HTTPS).
+- **Rate limiting**: Current limiter is in-memory (process-local). In production use Redis or another shared store to prevent bypass across workers.
+- **Database**: SQLite is fine for local/demo. For concurrent production use PostgreSQL or managed DB.
+- **Transport**: Always serve over HTTPS and protect API keys via server-side secrets.
+- **Model hosting**: HF models download on first use. For reliable deploys pre-cache models or use an internal model server.
 
-## Lisans
+**CI / Quality**
+- Add a GitHub Actions workflow to run `pytest` on push/PR and enable Dependabot for dependency updates.
+- Add `black` / `ruff` or `flake8` for linting to maintain code quality.
 
-Bu proje MIT Lisansı ile lisanslanmıştır. Ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
+**Next steps (I can implement for you)**
+- Add GitHub Actions CI and Dependabot config
+- Pin `requirements.txt` versions and commit
+- Add/expand `.gitignore` and purge any sensitive history
+
+If you want, tell me which of the "Next steps" to perform now and I'll apply and push the changes.
