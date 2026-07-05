@@ -101,24 +101,82 @@ def is_account_locked(username: str, db_path: str | None = None, max_attempts: i
     return False
 
 
-# Simple in-memory rate limiter (per-session/process). For production use Redis or similar.
+# Robust in-memory rate limiter with TTL and bounded size.
+# Note: This is still process-local. For production use a shared store (Redis).
+from threading import Lock
+
+# map key -> list[timestamps]
 RATE_LIMITS: dict = {}
+# map key -> last seen timestamp for efficient eviction
+_RATE_LAST_SEEN: dict = {}
+# lock for thread-safety
+_RATE_LOCK = Lock()
+# maximum distinct keys to hold in memory; prevents OOM via unbounded keys
+_RATE_MAX_KEYS = 10000
 
 
-def check_rate_limit(user_id: int, action: str = "default", window_seconds: int = 60, max_calls: int = 30) -> bool:
-    key = f"{user_id}:{action}"
+def _evict_if_needed() -> None:
+    """Evict oldest keys if RATE_LIMITS grows beyond _RATE_MAX_KEYS."""
+    if len(RATE_LIMITS) <= _RATE_MAX_KEYS:
+        return
+    # Sort keys by last seen ascending and drop oldest 10% until under cap
+    keys_sorted = sorted(_RATE_LAST_SEEN.items(), key=lambda kv: kv[1])
+    remove_count = max(1, int(len(keys_sorted) * 0.1))
+    removed = 0
+    for k, _ in keys_sorted:
+        if removed >= remove_count or len(RATE_LIMITS) <= _RATE_MAX_KEYS:
+            break
+        RATE_LIMITS.pop(k, None)
+        _RATE_LAST_SEEN.pop(k, None)
+        removed += 1
+
+
+def _cleanup_expired(window_seconds: int, now: int) -> None:
+    """Remove expired timestamps for all keys and drop empty keys."""
+    keys_to_delete = []
+    for k, calls in list(RATE_LIMITS.items()):
+        filtered = [t for t in calls if now - t < window_seconds]
+        if filtered:
+            RATE_LIMITS[k] = filtered
+            _RATE_LAST_SEEN[k] = filtered[-1]
+        else:
+            keys_to_delete.append(k)
+    for k in keys_to_delete:
+        RATE_LIMITS.pop(k, None)
+        _RATE_LAST_SEEN.pop(k, None)
+
+
+def check_rate_limit(user_key, action: str = "default", window_seconds: int = 60, max_calls: int = 30) -> bool:
+    """Return True if the given user_key+action is RATE LIMITED.
+
+    user_key may be int (user_id) or str (username or other identifier).
+    """
+    key = f"{user_key}:{action}"
     from time import time
 
     now = int(time())
-    calls = RATE_LIMITS.get(key, [])
-    # remove expired
-    calls = [t for t in calls if now - t < window_seconds]
-    if len(calls) >= max_calls:
+    with _RATE_LOCK:
+        # cleanup expired entries for housekeeping
+        _cleanup_expired(window_seconds, now)
+        # ensure we don't grow unbounded
+        _evict_if_needed()
+
+        calls = RATE_LIMITS.get(key)
+        if calls is None:
+            RATE_LIMITS[key] = [now]
+            _RATE_LAST_SEEN[key] = now
+            return False
+
+        # calls is already pruned by _cleanup_expired for given window
+        if len(calls) >= max_calls:
+            # update last seen
+            _RATE_LAST_SEEN[key] = calls[-1]
+            return True
+
+        calls.append(now)
         RATE_LIMITS[key] = calls
-        return True
-    calls.append(now)
-    RATE_LIMITS[key] = calls
-    return False
+        _RATE_LAST_SEEN[key] = now
+        return False
 
 
 def authenticate_user(username: str, password: str, db_path: str | None = None) -> Dict | None:

@@ -271,21 +271,29 @@ def render_dashboard() -> None:
                 if not username.strip() or not password.strip():
                     st.error("Kullanıcı adı ve şifre boş bırakılamaz.")
                 else:
-                    user = authenticate_user(username.strip(), password.strip(), db_path=db_path)
-                    if user:
-                        st.session_state.user = user
-                        st.success("Giriş başarılı")
+                    # Prevent brute-force login attempts per username
+                    if check_rate_limit(username.strip(), action="login", window_seconds=60, max_calls=8):
+                        st.error("Çok fazla giriş denemesi. Lütfen bir süre bekleyin.")
                     else:
-                        st.error("Kullanıcı adı veya şifre hatalı")
+                        user = authenticate_user(username.strip(), password.strip(), db_path=db_path)
+                        if user:
+                            st.session_state.user = user
+                            st.success("Giriş başarılı")
+                        else:
+                            st.error("Kullanıcı adı veya şifre hatalı")
             if st.button("Kayıt Ol"):
                 if not username.strip() or not password.strip():
                     st.error("Kullanıcı adı ve şifre boş bırakılamaz.")
                 else:
-                    created = create_user(username.strip(), password.strip(), db_path=db_path)
-                    if created:
-                        st.success("Kayıt başarılı. Şimdi giriş yapabilirsiniz.")
+                    # Limit registration attempts to prevent abuse
+                    if check_rate_limit(username.strip(), action="register", window_seconds=3600, max_calls=3):
+                        st.error("Çok fazla kayıt denemesi. Lütfen daha sonra deneyin.")
                     else:
-                        st.warning("Bu kullanıcı adı zaten kullanımda.")
+                        created = create_user(username.strip(), password.strip(), db_path=db_path)
+                        if created:
+                            st.success("Kayıt başarılı. Şimdi giriş yapabilirsiniz.")
+                        else:
+                            st.warning("Bu kullanıcı adı zaten kullanımda.")
         else:
             st.success(f"Hoş geldin {st.session_state.user['username']}")
             if st.button("Çıkış"):
@@ -330,31 +338,35 @@ def render_dashboard() -> None:
 
         if st.button("Analiz Et", key="analyze_text"):
             with st.spinner("Analiz ediliyor..."):
-                optimized = optimize_prompt(prompt_text)
-                token_count = count_tokens(optimized["optimized_text"], model_name)
-                estimated_cost = calculate_cost(token_count, model_name)
+                # Rate-limit analysis requests per user
+                if check_rate_limit(st.session_state.user["id"], action="analyze_text", window_seconds=60, max_calls=30):
+                    st.error("Çok fazla analiz talebi. Lütfen bekleyin.")
+                else:
+                    optimized = optimize_prompt(prompt_text)
+                    token_count = count_tokens(optimized["optimized_text"], model_name)
+                    estimated_cost = calculate_cost(token_count, model_name)
 
-                st.subheader("Sonuç")
-                st.write(f"Token sayısı: {token_count}")
-                st.write(f"Tahmini maliyet: ${estimated_cost:.6f}")
-                st.write(f"Model: {model_name}")
+                    st.subheader("Sonuç")
+                    st.write(f"Token sayısı: {token_count}")
+                    st.write(f"Tahmini maliyet: ${estimated_cost:.6f}")
+                    st.write(f"Model: {model_name}")
 
-                if optimized["suggestions"]:
-                    st.success("Öneriler")
-                    for item in optimized["suggestions"]:
-                        st.write(item)
+                    if optimized["suggestions"]:
+                        st.success("Öneriler")
+                        for item in optimized["suggestions"]:
+                            st.write(item)
 
-                st.code(optimized["optimized_text"], language="text")
+                    st.code(optimized["optimized_text"], language="text")
 
-                add_analysis_record(
-                    st.session_state.user["id"],
-                    "text",
-                    model_name,
-                    token_count,
-                    estimated_cost,
-                    optimized["optimized_text"],
-                    db_path=db_path,
-                )
+                    add_analysis_record(
+                        st.session_state.user["id"],
+                        "text",
+                        model_name,
+                        token_count,
+                        estimated_cost,
+                        optimized["optimized_text"],
+                        db_path=db_path,
+                    )
 
     with tab_image:
         st.info("Görsel tabı, yüklenen bir görselin boyutuna ve detay düzeyine göre tahmini token kullanımını hesaplar. Bu yaklaşım, vision-capable modellerde görsel işleme maliyetini anlamak için kullanılır.")
@@ -382,26 +394,30 @@ def render_dashboard() -> None:
             st.success("PDF metni başarıyla okundu.")
 
         if st.button("RAG Simülasyonu Yap", key="rag_sim"):
-            rag_result = build_rag_simulation(rag_text, model_name)
-            st.metric("Parça sayısı", rag_result["chunk_count"])
-            st.metric("Çekilen parça sayısı", rag_result["retrieved_chunk_count"])
-            st.metric("Soru başına token", rag_result["tokens_per_query"])
-            st.metric("Soru başına maliyet", f"${rag_result['estimated_cost_per_query']:.6f}")
+            # Rate-limit heavier RAG operations
+            if check_rate_limit(st.session_state.user["id"], action="rag", window_seconds=60, max_calls=5):
+                st.error("Çok fazla RAG isteği. Lütfen daha sonra deneyin.")
+            else:
+                rag_result = build_rag_simulation(rag_text, model_name)
+                st.metric("Parça sayısı", rag_result["chunk_count"])
+                st.metric("Çekilen parça sayısı", rag_result["retrieved_chunk_count"])
+                st.metric("Soru başına token", rag_result["tokens_per_query"])
+                st.metric("Soru başına maliyet", f"${rag_result['estimated_cost_per_query']:.6f}")
 
-            if uploaded_pdf is not None:
-                summary = summarize_rag_from_pdf(uploaded_pdf.getvalue())
-                st.subheader("PDF’den otomatik özet")
-                st.write(summary)
+                if uploaded_pdf is not None:
+                    summary = summarize_rag_from_pdf(uploaded_pdf.getvalue())
+                    st.subheader("PDF’den otomatik özet")
+                    st.write(summary)
 
-                add_analysis_record(
-                    st.session_state.user["id"],
-                    "rag",
-                    model_name,
-                    rag_result["tokens_per_query"],
-                    rag_result["estimated_cost_per_query"],
-                    summary,
-                    db_path=db_path,
-                )
+                    add_analysis_record(
+                        st.session_state.user["id"],
+                        "rag",
+                        model_name,
+                        rag_result["tokens_per_query"],
+                        rag_result["estimated_cost_per_query"],
+                        summary,
+                        db_path=db_path,
+                    )
 
     with tab_compress:
         st.info("Prompt sıkıştırma, aynı mesajı daha az token ile ifade etmeyi hedefler. Bu bölümde gereksiz tekrarlar azaltılır, anlam korunur ve daha verimli bir istemci isteği elde edilir.")
@@ -409,11 +425,15 @@ def render_dashboard() -> None:
             st.markdown("1. Uzun bir prompt yazın.\n2. Sıkıştır butonuna basın.\n3. Orijinal ve sıkıştırılmış token sayılarını karşılaştırın.")
         compress_text = st.text_area("Sıkıştırılacak prompt", height=220, placeholder="Uzun prompt'u buraya yazın...")
         if st.button("Sıkıştır", key="compress_prompt"):
-            compression_result = compress_prompt(compress_text)
-            st.metric("Orijinal token", compression_result["original_tokens"])
-            st.metric("Sıkıştırılmış token", compression_result["compressed_tokens"])
-            st.metric("Sıkıştırma oranı", f"{compression_result['compression_ratio']:.2%}")
-            st.text_area("Sıkıştırılmış metin", compression_result["compressed_text"], height=180)
+            # Rate-limit compression per user
+            if check_rate_limit(st.session_state.user["id"], action="compress", window_seconds=60, max_calls=20):
+                st.error("Çok fazla sıkıştırma talebi. Lütfen bekleyin.")
+            else:
+                compression_result = compress_prompt(compress_text)
+                st.metric("Orijinal token", compression_result["original_tokens"])
+                st.metric("Sıkıştırılmış token", compression_result["compressed_tokens"])
+                st.metric("Sıkıştırma oranı", f"{compression_result['compression_ratio']:.2%}")
+                st.text_area("Sıkıştırılmış metin", compression_result["compressed_text"], height=180)
 
     with tab_api:
         st.info("API maliyeti hesaplaması, bir isteğin girdi ve çıktı token sayısını model fiyatlandırmasına göre değerlendirir. Böylece gerçek bir API çağrısının maliyeti önceden tahmin edilebilir.")
